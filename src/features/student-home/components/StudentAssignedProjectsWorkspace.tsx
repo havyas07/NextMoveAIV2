@@ -29,18 +29,13 @@ import {
   ChevronUp,
   Lightbulb,
   Compass,
-  Trophy,
   Target,
   ListChecks,
-  ExternalLink,
-  RotateCcw,
 } from "lucide-react";
 import { useStudentHome } from "../hooks/useStudentHome";
 import { PersonaSwitcherExploreBar } from "@/features/explore/components/PersonaSwitcherExploreBar";
 import {
   getPersonalizedActivityPairForStudent,
-  initializeStudentActivity,
-  type PersonalizedActivity,
 } from "../data/next-move-activities";
 import { type ActivityStep, type StudentNextMoveActivity } from "@/lib/firestore-service";
 

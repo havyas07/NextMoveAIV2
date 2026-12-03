@@ -1,6 +1,35 @@
 import { NextResponse } from "next/server";
 import { type ActivityStep } from "@/lib/firestore-service";
 
+function extractJsonFromText<T = unknown>(text: string): T | null {
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    const stripped = text.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
+    try {
+      return JSON.parse(stripped) as T;
+    } catch {
+      const arrayMatch = text.match(/\[\s*\{[\s\S]*\}\s*\]/);
+      if (arrayMatch) {
+        try {
+          return JSON.parse(arrayMatch[0]) as T;
+        } catch {
+          // ignore
+        }
+      }
+      const objMatch = text.match(/\{[\s\S]*\}/);
+      if (objMatch) {
+        try {
+          return JSON.parse(objMatch[0]) as T;
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+  return null;
+}
+
 export interface PersonalizedActivityOption {
   id: string;
   title: string;
@@ -441,6 +470,7 @@ const DYNAMIC_AI_ACTIVITY_BANK: PersonalizedActivityOption[] = [
 
 export async function POST(request: Request) {
   try {
+    const isMockE2E = request.headers.get("x-mock-e2e") === "true";
     const body = await request.json().catch(() => ({}));
     const {
       primaryFocus = "",
@@ -449,49 +479,67 @@ export async function POST(request: Request) {
       currentClass = "Class 6",
       startingPointAnswers = {},
       completedActivities = [],
+      inProgressActivity = null,
+      previousActivitiesShown = [],
       excludeActivityIds = [],
       count = 2,
     } = body;
 
     const excludedSet = new Set<string>(Array.isArray(excludeActivityIds) ? excludeActivityIds : []);
     const completedList = Array.isArray(completedActivities) ? completedActivities : [];
+    const previousShownList = Array.isArray(previousActivitiesShown) ? previousActivitiesShown : [];
 
-    // 1. Try Gemini API if server key is present in environment
+    // 1. Try Gemini API if server key is present in environment (or in non-mock mode)
     const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_GENAI_API_KEY;
-    if (apiKey) {
-      try {
-        const stageGuideline = getStagePedagogicalGuideline(academicStage, currentClass);
 
-        // Compact Starting Point summary for token minimization (Section 9)
-        const compactAnswers = Object.entries(startingPointAnswers || {})
-          .filter(([, v]) => typeof v === "string" && (v as string).trim().length > 0)
-          .slice(0, 5)
-          .map(([k, v]) => `Q${k}: ${String(v).slice(0, 60)}`)
-          .join(" | ");
+    if (!isMockE2E) {
+      if (!apiKey) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: "Gemini API key is missing. Please configure GEMINI_API_KEY in .env.local to generate AI activities.",
+          },
+          { status: 500 }
+        );
+      }
 
-        const promptText = `
+      const stageGuideline = getStagePedagogicalGuideline(academicStage, currentClass);
+
+      // Compact Starting Point summary for token minimization (Section 9)
+      const compactAnswers = Object.entries(startingPointAnswers || {})
+        .filter(([, v]) => typeof v === "string" && (v as string).trim().length > 0)
+        .slice(0, 5)
+        .map(([k, v]) => `Q${k}: ${String(v).slice(0, 60)}`)
+        .join(" | ");
+
+      const promptText = `
 You are an expert educational AI generating practical, age-appropriate activities for Next Move AI.
 
 Student Context:
 - Academic Stage: ${academicStage}
 - Class/Age: ${currentClass}
 - Primary Focus: ${primaryFocus || "Exploration & Growth"}
-- Active Interests: ${Array.isArray(activeInterests) && activeInterests.length > 0 ? activeInterests.slice(0, 3).join(", ") : "General Discovery"}
-- Starting Point: ${compactAnswers || "None"}
-- Completed Titles: ${completedList.slice(0, 5).join(", ") || "None"}
-- Excluded IDs: ${Array.from(excludedSet).slice(0, 10).join(", ") || "None"}
+- Active Interests: ${Array.isArray(activeInterests) && activeInterests.length > 0 ? activeInterests.slice(0, 4).join(", ") : "General Discovery"}
+- Starting Point Answers: ${compactAnswers || "None"}
+- Currently In-Progress Activity: ${inProgressActivity || "None"}
+- Previously Completed Activities: ${completedList.slice(0, 8).join(", ") || "None"}
+- Previously Shown Activity Titles: ${previousShownList.slice(0, 8).join(", ") || "None"}
+
+CRITICAL NO-REPEAT & DIVERSITY REQUIREMENTS:
+1. Genuinely distinct activities: You must generate completely new, distinct activities that do NOT repeat, mimic, or re-theme any of the previously shown, in-progress, or completed activities listed above.
+2. Different approaches: Each generated activity must use a different pedagogical domain (e.g. if one was drawing/narrative, generate a hands-on physical build, scientific observation, logic/cipher puzzle, or outdoor investigation).
+3. Do not just change the title of a known task (e.g. do not suggest another comic, another cardboard machine, or another leaf experiment if already shown/done).
 
 Pedagogical Criteria:
 ${stageGuideline}
 
 Output Instructions:
-1. Generate exactly ${count} distinct, personalized activities tailored to this student.
+1. Generate exactly ${count} completely new, distinct activities tailored to this student.
 2. Requirements:
    - Practical, educational, achievable with simple everyday materials.
    - Concise text: 1-2 sentence description, 1 sentence learning outcome.
    - Exactly 4 or 5 actionable, clear steps (1-2 sentences per step).
-   - Match exact academic stage/class.
-   - Do NOT repeat completed or excluded activities. No markdown, reasoning, or conversational filler.
+   - Match exact academic stage/class. No markdown, reasoning, or conversational filler.
 3. Return STRICTLY a valid JSON array adhering to this schema:
 [
   {
@@ -514,43 +562,62 @@ Output Instructions:
 ]
 `;
 
-        const models = ["gemini-1.5-flash", "gemini-2.0-flash", "gemini-2.5-flash"];
-        let rawText: string | null = null;
+      let rawText: string | null = null;
+      let lastErrorMessage = "Failed to communicate with Gemini API.";
 
-        for (const model of models) {
-          try {
-            const geminiRes = await fetch(
-              `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
-              {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                  contents: [{ parts: [{ text: promptText }] }],
-                  generationConfig: {
-                    response_mime_type: "application/json",
-                    temperature: 0.7,
-                    max_output_tokens: 1200,
-                  },
-                }),
-                signal: AbortSignal.timeout(6000),
-              }
-            );
+      try {
+        const { GoogleGenAI } = await import("@google/genai");
+        const ai = new GoogleGenAI({ apiKey });
 
-            if (geminiRes.ok) {
-              const geminiData = await geminiRes.json();
-              rawText = geminiData?.candidates?.[0]?.content?.parts?.[0]?.text;
-              if (rawText) break;
-            }
-          } catch {
-            // Try next model if timeout or rate-limited
+        // Step 1: Migrate activity-generation to Google's Interactions API using gemini-3.8-flash
+        try {
+          const interaction = await ai.interactions.create({
+            model: "gemini-3.8-flash",
+            input: promptText,
+          });
+          if (interaction?.output_text) {
+            rawText = interaction.output_text;
           }
+        } catch (interactionErr: unknown) {
+          const iErr = interactionErr as { message?: string };
+          lastErrorMessage = iErr.message || "Interactions API call failed.";
         }
 
-        if (rawText) {
-          const parsed = JSON.parse(rawText);
+        // Step 2: If Interactions API did not produce text, generate using gemini-3.8-flash with resilience fallback
+        if (!rawText) {
+          const models = ["gemini-3.8-flash", "gemini-3.5-flash", "gemini-2.0-flash"];
+          for (const model of models) {
+            try {
+              const res = await ai.models.generateContent({
+                model,
+                contents: promptText,
+                config: {
+                  responseMimeType: "application/json",
+                  temperature: 0.8,
+                  maxOutputTokens: 1200,
+                },
+              });
+              if (res?.text) {
+                rawText = res.text;
+                break;
+              }
+            } catch (genErr: unknown) {
+              const gErr = genErr as { message?: string };
+              lastErrorMessage = gErr.message || `Failed to generate activities with ${model}`;
+            }
+          }
+        }
+      } catch (sdkErr: unknown) {
+        const err = sdkErr as { message?: string };
+        lastErrorMessage = err.message || "Failed to initialize Google GenAI SDK.";
+      }
+
+      if (rawText) {
+        try {
+          const parsed = extractJsonFromText<PersonalizedActivityOption[] | { activities?: PersonalizedActivityOption[] }>(rawText);
           const candidateList: PersonalizedActivityOption[] = Array.isArray(parsed)
             ? parsed
-            : parsed.activities || [];
+            : parsed?.activities || [];
 
           const validActivities = candidateList.filter((a) => {
             return (
@@ -577,13 +644,24 @@ Output Instructions:
               source: "gemini_ai",
             });
           }
+        } catch (parseErr) {
+          console.error("Failed to parse Gemini response JSON:", parseErr);
         }
-      } catch (geminiError) {
-        console.warn("Gemini API call failed or timed out, falling back to dynamic AI engine:", geminiError);
       }
+
+      // Do NOT silently show hardcoded activities as AI-generated results!
+      // Return clear error so the student can retry.
+      return NextResponse.json(
+        {
+          success: false,
+          error: `Could not generate activities with Gemini AI: ${lastErrorMessage}. Please verify your API key and try again.`,
+        },
+        { status: 502 }
+      );
     }
 
-    // 2. Intelligent Dynamic Recommender Engine (Pedagogically tuned, reliable fallback)
+    // 2. Intelligent Dynamic Recommender Engine (FOR E2E AUTOMATED TESTS ONLY)
+    // Ensures tests run deterministically and isolate tests without external API dependencies.
     const available = DYNAMIC_AI_ACTIVITY_BANK.filter((act) => !excludedSet.has(act.id));
 
     // Score activities based on user's active interests, focus, and exact stage
@@ -637,7 +715,7 @@ Output Instructions:
     return NextResponse.json({
       success: true,
       activities: picked,
-      source: "dynamic_ai_recommender",
+      source: "dynamic_ai_recommender_test",
     });
   } catch (error: unknown) {
     const err = error as { message?: string };

@@ -19,7 +19,6 @@
 import React, { useMemo } from "react";
 import Link from "next/link";
 import {
-  TrendingUp,
   CheckCircle2,
   Clock,
   Sparkles,
@@ -28,8 +27,6 @@ import {
   FolderGit2,
   Calendar,
   Award,
-  Lightbulb,
-  Compass,
   Circle,
   ShieldCheck,
   Target,
@@ -191,11 +188,7 @@ export function StudentGrowthRecordWorkspace() {
     });
 
     return events;
-  }, [startingPoint, completedActivities, inProgressActivities]);
-
-  const hasStartingPoint = Boolean(startingPoint);
-  const hasCompletedActivities = completedActivities.length > 0;
-  const hasAnyActivity = allActivities.length > 0;
+  }, [startingPoint, completedActivities, inProgressActivities, userProfile?.activitySubmissions]);
 
   return (
     <div className="space-y-6 pb-12" data-testid="student-growth-workspace">

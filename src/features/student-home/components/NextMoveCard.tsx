@@ -37,7 +37,7 @@ import {
   ListChecks,
   Compass,
   Loader2,
-  Plus,
+  AlertCircle,
 } from "lucide-react";
 import { useStudentHome } from "../hooks/useStudentHome";
 import {
@@ -81,6 +81,8 @@ export function NextMoveCard() {
   const [extraActivities, setExtraActivities] = useState<PersonalizedActivity[]>([]);
   const [isGeneratingMore, setIsGeneratingMore] = useState(false);
   const [getMoreError, setGetMoreError] = useState<string | null>(null);
+  const [initialAiLoading, setInitialAiLoading] = useState(false);
+  const [initialAiError, setInitialAiError] = useState<string | null>(null);
 
   // 1. Resolve initial TWO distinct personalized activity options for this student
   const personalizedPair = useMemo(() => {
@@ -95,30 +97,28 @@ export function NextMoveCard() {
   // Session storage cache key for AI activities (Section 9 Optimization: strictly scoped to student UID)
   const sessionCacheKey = useMemo(() => {
     if (!userProfile?.uid) return null;
-    const stageId = userProfile?.academicStage || viewModel.academicStageId || "classes-4-7";
+    const stageId = userProfile.academicStage || viewModel.academicStageId || "classes-4-7";
     return `next_move_ai_acts_${userProfile.uid}_${stageId}`;
-  }, [userProfile?.uid, userProfile?.academicStage, viewModel.academicStageId]);
+  }, [userProfile, viewModel.academicStageId]);
 
   // AI-generated initial activities (read from sessionStorage if available for this specific student UID)
-  const [aiInitialActivities, setAiInitialActivities] = useState<PersonalizedActivity[]>([]);
-
-  React.useEffect(() => {
-    if (!sessionCacheKey || typeof window === "undefined") {
-      setAiInitialActivities([]);
-      return;
-    }
+  const [aiInitialActivities, setAiInitialActivities] = useState<PersonalizedActivity[]>(() => {
+    if (typeof window === "undefined") return [];
     try {
-      const cached = sessionStorage.getItem(sessionCacheKey);
-      if (cached) {
-        const parsed = JSON.parse(cached);
-        if (Array.isArray(parsed) && parsed.length >= 2) {
-          setAiInitialActivities(parsed);
+      const stageId = userProfile?.academicStage || viewModel.academicStageId || "classes-4-7";
+      const key = userProfile?.uid ? `next_move_ai_acts_${userProfile.uid}_${stageId}` : null;
+      if (key) {
+        const cached = sessionStorage.getItem(key);
+        if (cached) {
+          const parsed = JSON.parse(cached);
+          if (Array.isArray(parsed) && parsed.length >= 2) return parsed;
         }
       }
     } catch {
-      // ignore storage access error
+      // ignore
     }
-  }, [sessionCacheKey]);
+    return [];
+  });
 
   // Base pair: prioritize cached/loaded AI activities, then initial personalized pair
   const baseActivities = useMemo(() => {
@@ -165,79 +165,105 @@ export function NextMoveCard() {
   // Initial Gemini AI generation effect (cached per session via sessionStorage and ref guard)
   const hasRequestedInitialAiRef = React.useRef(false);
 
+  const fetchInitialAi = React.useCallback(async () => {
+    const stage = userProfile?.academicStage || viewModel.academicStageId;
+    if (!stage) return;
+
+    setInitialAiLoading(true);
+    setInitialAiError(null);
+
+    try {
+      const resolvedClass = userProfile?.currentClass
+        ? userProfile.currentClass
+        : stage === "classes-4-7"
+        ? "Class 6"
+        : stage === "classes-8-10"
+        ? "Class 9"
+        : stage === "classes-11-12"
+        ? "Class 11"
+        : stage === "diploma"
+        ? "Diploma Year 2"
+        : stage === "degree-engineering"
+        ? "Engineering Student"
+        : "Working Professional";
+
+      const completedTitles = Object.values(nextMoveHistory || {})
+        .filter((a) => a.status === "completed" || (a.completedStepIds?.length || 0) >= (a.steps?.length || 1))
+        .map((a) => a.title);
+
+      const inProgressTitle = isStarted ? activeActivity.title : null;
+      const previousShown = allChoiceActivities.map((a) => a.title);
+
+      const isMockE2E =
+        typeof window !== "undefined" &&
+        Boolean(
+          (window as unknown as { __NEXT_MOVE_MOCK_AUTH__?: unknown }).__NEXT_MOVE_MOCK_AUTH__
+        );
+
+      const res = await fetch("/api/ai/recommend-activities", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(isMockE2E ? { "x-mock-e2e": "true" } : {}),
+        },
+        body: JSON.stringify({
+          primaryFocus: startingPoint?.primaryFocus || viewModel.primaryGoal,
+          activeInterests: startingPoint?.activeInterests || [],
+          academicStage: stage,
+          currentClass: resolvedClass,
+          startingPointAnswers: startingPoint?.answers || {},
+          completedActivities: completedTitles,
+          inProgressActivity: inProgressTitle,
+          previousActivitiesShown: previousShown,
+          excludeActivityIds: Object.keys(nextMoveHistory || {}),
+          count: 2,
+        }),
+      });
+
+      const data = await res.json();
+      if (data.success && Array.isArray(data.activities) && data.activities.length >= 2) {
+        setAiInitialActivities(data.activities);
+        setInitialAiError(null);
+        if (sessionCacheKey) {
+          try {
+            sessionStorage.setItem(sessionCacheKey, JSON.stringify(data.activities));
+          } catch {
+            // ignore
+          }
+        }
+      } else {
+        setInitialAiError(data.error || "Unable to generate personalized activities at this moment.");
+      }
+    } catch (err) {
+      console.warn("Initial AI activities background load note:", err);
+      setInitialAiError("Could not connect to AI service. Please check your network and try again.");
+    } finally {
+      setInitialAiLoading(false);
+    }
+  }, [
+    userProfile,
+    viewModel.academicStageId,
+    viewModel.primaryGoal,
+    startingPoint,
+    nextMoveHistory,
+    isStarted,
+    activeActivity.title,
+    allChoiceActivities,
+    sessionCacheKey,
+  ]);
+
   React.useEffect(() => {
     // If student is running an activity, or activities already loaded, skip API call to save tokens
     if (hasRequestedInitialAiRef.current || aiInitialActivities.length >= 2 || isStarted) {
       return;
     }
 
-    const stage = userProfile?.academicStage || viewModel.academicStageId;
-    if (!stage) return;
-
     hasRequestedInitialAiRef.current = true;
-
-    const fetchInitialAi = async () => {
-      try {
-        const resolvedClass = userProfile?.currentClass
-          ? userProfile.currentClass
-          : stage === "classes-4-7"
-          ? "Class 6"
-          : stage === "classes-8-10"
-          ? "Class 9"
-          : stage === "classes-11-12"
-          ? "Class 11"
-          : stage === "diploma"
-          ? "Diploma Year 2"
-          : stage === "degree-engineering"
-          ? "Engineering Student"
-          : "Working Professional";
-
-        const completedTitles = Object.values(nextMoveHistory || {})
-          .filter((a) => a.status === "completed" || (a.completedStepIds?.length || 0) >= (a.steps?.length || 1))
-          .map((a) => a.title);
-
-        const res = await fetch("/api/ai/recommend-activities", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            primaryFocus: startingPoint?.primaryFocus || viewModel.primaryGoal,
-            activeInterests: startingPoint?.activeInterests || [],
-            academicStage: stage,
-            currentClass: resolvedClass,
-            startingPointAnswers: startingPoint?.answers || {},
-            completedActivities: completedTitles,
-            excludeActivityIds: Object.keys(nextMoveHistory || {}),
-            count: 2,
-          }),
-        });
-
-        const data = await res.json();
-        if (data.success && Array.isArray(data.activities) && data.activities.length >= 2) {
-          setAiInitialActivities(data.activities);
-          if (sessionCacheKey) {
-            try {
-              sessionStorage.setItem(sessionCacheKey, JSON.stringify(data.activities));
-            } catch {
-              // ignore
-            }
-          }
-        }
-      } catch (err) {
-        console.warn("Initial AI activities background load note:", err);
-      }
-    };
-
     fetchInitialAi();
   }, [
-    sessionCacheKey,
     aiInitialActivities.length,
     isStarted,
-    userProfile?.academicStage,
-    userProfile?.currentClass,
-    viewModel.academicStageId,
-    viewModel.primaryGoal,
-    startingPoint,
-    nextMoveHistory,
+    fetchInitialAi,
   ]);
 
   const isCompleted =
@@ -376,9 +402,21 @@ export function NextMoveCard() {
         .filter((a) => a.status === "completed" || (a.completedStepIds?.length || 0) >= (a.steps?.length || 1))
         .map((a) => a.title);
 
+      const inProgressTitle = isStarted ? activeActivity.title : null;
+      const previousShown = allChoiceActivities.map((a) => a.title);
+
+      const isMockE2E =
+        typeof window !== "undefined" &&
+        Boolean(
+          (window as unknown as { __NEXT_MOVE_MOCK_AUTH__?: unknown }).__NEXT_MOVE_MOCK_AUTH__
+        );
+
       const res = await fetch("/api/ai/recommend-activities", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(isMockE2E ? { "x-mock-e2e": "true" } : {}),
+        },
         body: JSON.stringify({
           primaryFocus: startingPoint?.primaryFocus || viewModel.primaryGoal,
           activeInterests: startingPoint?.activeInterests || [],
@@ -386,6 +424,8 @@ export function NextMoveCard() {
           currentClass: resolvedClass,
           startingPointAnswers: startingPoint?.answers || {},
           completedActivities: completedTitles,
+          inProgressActivity: inProgressTitle,
+          previousActivitiesShown: previousShown,
           excludeActivityIds: excludeIds,
           count: 2,
         }),
@@ -537,6 +577,26 @@ export function NextMoveCard() {
               >
                 <span>Continue Active Activity</span>
                 <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* AI Initial Error State Banner */}
+          {initialAiError && aiInitialActivities.length < 2 && (
+            <div className="p-6 rounded-2xl bg-[#FEF2F2] border border-[#FECACA] text-center space-y-3 animate-in fade-in duration-200">
+              <AlertCircle className="w-7 h-7 text-[#DC2626] mx-auto" />
+              <div className="space-y-1">
+                <h4 className="font-bold text-sm text-[#991B1B]">Unable to Generate AI Activities</h4>
+                <p className="text-xs text-[#B91C1C] max-w-md mx-auto">{initialAiError}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => fetchInitialAi()}
+                disabled={initialAiLoading}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] text-white text-xs font-bold transition-all shadow-xs"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${initialAiLoading ? "animate-spin" : ""}`} />
+                <span>Try Again</span>
               </button>
             </div>
           )}
@@ -842,35 +902,16 @@ export function NextMoveCard() {
 
             {/* CELEBRATION STATE BANNER (When 100% completed) */}
             {isCompleted && (
-              <div className="p-4 rounded-2xl bg-[#ECFDF5] border border-[#A7F3D0] space-y-3 text-[#065F46] animate-in zoom-in-95 duration-300">
+              <div className="p-4 rounded-2xl bg-[#ECFDF5] border border-[#A7F3D0] space-y-2 text-[#065F46] animate-in zoom-in-95 duration-300">
                 <div className="flex items-center gap-2 font-bold text-sm">
                   <Trophy className="w-5 h-5 text-[#059669]" />
                   <span>Activity Completed! Excellent work! 🎉</span>
                 </div>
                 <p className="text-xs leading-relaxed text-[#047857]">
                   You&apos;ve completed all steps of this activity and built real practical capability today.
-                  Your achievement is preserved in your workspace. You can choose another activity or explore more possibilities!
+                  Share what you worked on below to generate your personalized AI Learning Analysis!
                 </p>
-                <div className="pt-1">
-                  <Link
-                    href="/dashboard/student/explore"
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#059669] hover:bg-[#047857] text-white text-xs font-bold transition-all shadow-xs"
-                  >
-                    <Compass className="w-4 h-4" />
-                    <span>Explore More Possibilities</span>
-                  </Link>
-                </div>
               </div>
-            )}
-
-            {/* ACTIVITY REFLECTION & UPLOAD SECTION (When completed) */}
-            {isCompleted && (
-              <ActivityReflectionSection
-                activity={activeActivity}
-                onSubmissionComplete={(sub) => {
-                  setLocalActivity((prev) => (prev ? { ...prev, submission: sub } : prev));
-                }}
-              />
             )}
 
             {/* Steps Header Toggle */}
@@ -954,6 +995,39 @@ export function NextMoveCard() {
                     </div>
                   );
                 })}
+              </div>
+            )}
+
+            {/* ACTIVITY REFLECTION & UPLOAD SECTION (Immediately below steps when completed) */}
+            {isCompleted && (
+              <ActivityReflectionSection
+                activity={activeActivity}
+                onSubmissionComplete={(sub) => {
+                  setLocalActivity((prev) => (prev ? { ...prev, submission: sub } : prev));
+                }}
+              />
+            )}
+
+            {/* EXPLORE MORE POSSIBILITIES (At the very bottom, ONLY after reflection submission & AI analysis) */}
+            {isCompleted && Boolean(activeActivity.submission?.aiAnalysis || localActivity?.submission?.aiAnalysis || userProfile?.activitySubmissions?.[activeActivity.activityId]?.aiAnalysis) && (
+              <div className="p-4 rounded-2xl bg-gradient-to-r from-[#ECFDF5] to-[#F0FDF4] border border-[#A7F3D0] flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-[#065F46] animate-in fade-in duration-300">
+                <div className="space-y-0.5">
+                  <div className="font-bold text-xs sm:text-sm text-[#065F46] flex items-center gap-1.5">
+                    <Compass className="w-4 h-4 text-[#059669]" />
+                    <span>Learning Analysis Complete! Ready to explore more?</span>
+                  </div>
+                  <p className="text-[11px] text-[#047857]">
+                    Discover personalized pathways, fields, and future projects matched to your strengths and discoveries.
+                  </p>
+                </div>
+                <Link
+                  href="/dashboard/student/explore"
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#059669] hover:bg-[#047857] text-white text-xs font-bold transition-all shadow-xs shrink-0 self-start sm:self-auto"
+                >
+                  <Compass className="w-4 h-4" />
+                  <span>Explore More Possibilities</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </Link>
               </div>
             )}
           </div>

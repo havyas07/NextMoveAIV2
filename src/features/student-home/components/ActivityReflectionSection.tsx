@@ -105,7 +105,7 @@ export function ActivityReflectionSection({
     setIsAnalyzing(true);
 
     try {
-      // 1. Prepare file metadata
+      // 1. Prepare file metadata and base64 data for multimodal AI analysis
       let filePayload: {
         fileName: string;
         fileType: string;
@@ -115,11 +115,28 @@ export function ActivityReflectionSection({
       } | null = null;
 
       if (selectedFile) {
+        let base64 = "";
+        try {
+          base64 = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => {
+              const res = reader.result as string;
+              const data = res.includes(",") ? res.split(",")[1] : res;
+              resolve(data);
+            };
+            reader.onerror = () => reject(new Error("Failed to read file"));
+            reader.readAsDataURL(selectedFile);
+          });
+        } catch (readErr) {
+          console.warn("Could not read file as base64:", readErr);
+        }
+
         filePayload = {
           fileName: selectedFile.name,
           fileType: selectedFile.type,
           fileSize: selectedFile.size,
           description: fileDescription.trim() || undefined,
+          base64Data: base64 || undefined,
         };
       } else if (existingFile) {
         filePayload = {
@@ -130,10 +147,20 @@ export function ActivityReflectionSection({
         };
       }
 
+      // Check if running under Playwright mock environment
+      const isMockE2E =
+        typeof window !== "undefined" &&
+        Boolean(
+          (window as unknown as { __NEXT_MOVE_MOCK_AUTH__?: unknown }).__NEXT_MOVE_MOCK_AUTH__
+        );
+
       // 2. Call server-side AI analysis API
       const res = await fetch("/api/ai/analyze-work", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(isMockE2E ? { "x-mock-e2e": "true" } : {}),
+        },
         body: JSON.stringify({
           activityId: activity.activityId,
           activityTitle: activity.title,

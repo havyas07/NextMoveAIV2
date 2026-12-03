@@ -95,7 +95,18 @@ test.describe('Flow 5 — Classes 4–7 Simplified Explore & Activity Bridge', (
     // Verify Celebration State Banner is visible
     await expect(page.locator('text=Activity Completed! Excellent work! 🎉')).toBeVisible();
 
-    // Verify "Explore More Possibilities" button is present and clickable
+    // Verify reflection section appears immediately below steps and submit reflection
+    const reflectionSection = page.getByTestId("activity-reflection-section");
+    await expect(reflectionSection).toBeVisible();
+    const reflectionTextarea = reflectionSection.getByTestId("reflection-textarea");
+    await expect(reflectionTextarea).toBeVisible();
+    await reflectionTextarea.fill("I completed the comic strip and created three fun adventure scenes!");
+    await reflectionSection.getByTestId("submit-reflection-btn").click();
+
+    // Verify AI analysis appears before exploring
+    await expect(page.getByTestId("ai-analysis-results")).toBeVisible({ timeout: 15000 });
+
+    // Verify "Explore More Possibilities" button is present at the very bottom and clickable
     const exploreBtn = page.locator('a:has-text("Explore More Possibilities")');
     await expect(exploreBtn).toBeVisible();
     await expect(exploreBtn).toHaveAttribute('href', '/dashboard/student/explore');

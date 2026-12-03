@@ -16,7 +16,7 @@
 
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState } from "react";
 import {
   GraduationCap,
   ChevronDown,
@@ -1059,11 +1059,11 @@ export function StartingPointCard({ viewModel }: StartingPointCardProps) {
   const [isExpanded, setIsExpanded] = useState(false);
 
   // Synchronize state when startingPoint updates in background or user logs in
-  useEffect(() => {
-    if (!isEditMode && startingPoint?.answers) {
-      setSelectedAnswers(normalizeSavedAnswers(startingPoint.answers));
-    }
-  }, [startingPoint?.answers, isEditMode]);
+  const [prevAnswers, setPrevAnswers] = useState(startingPoint?.answers);
+  if (!isEditMode && startingPoint?.answers !== prevAnswers) {
+    setPrevAnswers(startingPoint?.answers);
+    setSelectedAnswers(normalizeSavedAnswers(startingPoint?.answers));
+  }
 
   const currentQuestion = questions[currentQuestionIndex] || questions[0];
   const totalQuestions = questions.length;
@@ -1218,18 +1218,16 @@ export function StartingPointCard({ viewModel }: StartingPointCardProps) {
                   key={option}
                   type="button"
                   onClick={() => handleSelectOption(option)}
-                  className={`flex items-center gap-3 p-3.5 sm:p-4 rounded-2xl border text-left text-xs sm:text-sm font-semibold transition-all duration-150 ${
-                    isSelected
-                      ? "border-[#6757F5] bg-[#F7F6FF] text-[#171A2B] shadow-sm ring-2 ring-[#6757F5]/20"
-                      : "border-[#E8E6F3] bg-white text-[#474D66] hover:border-[#DDD8FE] hover:bg-[#FAF9F6]"
-                  }`}
+                  className={`flex items-center gap-3 p-3.5 sm:p-4 rounded-2xl border text-left text-xs sm:text-sm font-semibold transition-all duration-150 ${isSelected
+                    ? "border-[#6757F5] bg-[#F7F6FF] text-[#171A2B] shadow-sm ring-2 ring-[#6757F5]/20"
+                    : "border-[#E8E6F3] bg-white text-[#474D66] hover:border-[#DDD8FE] hover:bg-[#FAF9F6]"
+                    }`}
                 >
                   <span
-                    className={`w-4 h-4 rounded-full border shrink-0 flex items-center justify-center transition-all ${
-                      isSelected
-                        ? "border-[#6757F5] bg-[#6757F5]"
-                        : "border-[#8C93AD] bg-white"
-                    }`}
+                    className={`w-4 h-4 rounded-full border shrink-0 flex items-center justify-center transition-all ${isSelected
+                      ? "border-[#6757F5] bg-[#6757F5]"
+                      : "border-[#8C93AD] bg-white"
+                      }`}
                   >
                     {isSelected && <span className="w-1.5 h-1.5 rounded-full bg-white" />}
                   </span>
@@ -1246,11 +1244,10 @@ export function StartingPointCard({ viewModel }: StartingPointCardProps) {
             type="button"
             onClick={handlePrevious}
             disabled={currentQuestionIndex === 0}
-            className={`inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-bold transition-all ${
-              currentQuestionIndex === 0
-                ? "text-[#A5ABBD] cursor-not-allowed opacity-50"
-                : "text-[#474D66] hover:text-[#171A2B] hover:bg-[#F4F3F8]"
-            }`}
+            className={`inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-bold transition-all ${currentQuestionIndex === 0
+              ? "text-[#A5ABBD] cursor-not-allowed opacity-50"
+              : "text-[#474D66] hover:text-[#171A2B] hover:bg-[#F4F3F8]"
+              }`}
           >
             <ArrowLeft className="w-3.5 h-3.5" />
             <span>Previous</span>
@@ -1261,11 +1258,10 @@ export function StartingPointCard({ viewModel }: StartingPointCardProps) {
               type="button"
               onClick={handleComplete}
               disabled={!currentAnswer || isSaving}
-              className={`inline-flex items-center gap-2 px-6 py-2.5 rounded-xl text-xs font-bold text-white shadow-md shadow-[#6757F5]/25 transition-all ${
-                !currentAnswer || isSaving
-                  ? "bg-[#C2C7D6] cursor-not-allowed opacity-70"
-                  : "bg-[#6757F5] hover:bg-[#5342E8] active:scale-[0.99]"
-              }`}
+              className={`inline-flex items-center gap-2 px-6 py-2.5 rounded-xl text-xs font-bold text-white shadow-md shadow-[#6757F5]/25 transition-all ${!currentAnswer || isSaving
+                ? "bg-[#C2C7D6] cursor-not-allowed opacity-70"
+                : "bg-[#6757F5] hover:bg-[#5342E8] active:scale-[0.99]"
+                }`}
             >
               <Sparkles className="w-3.5 h-3.5" />
               <span>{isSaving ? "Saving Baseline..." : isEditMode ? "Save Changes" : "Complete & View Starting Point"}</span>
@@ -1275,11 +1271,10 @@ export function StartingPointCard({ viewModel }: StartingPointCardProps) {
               type="button"
               onClick={handleNext}
               disabled={!currentAnswer}
-              className={`inline-flex items-center gap-1.5 px-6 py-2.5 rounded-xl text-xs font-bold text-white shadow-md shadow-[#6757F5]/25 transition-all ${
-                !currentAnswer
-                  ? "bg-[#C2C7D6] cursor-not-allowed opacity-70"
-                  : "bg-[#6757F5] hover:bg-[#5342E8] active:scale-[0.99]"
-              }`}
+              className={`inline-flex items-center gap-1.5 px-6 py-2.5 rounded-xl text-xs font-bold text-white shadow-md shadow-[#6757F5]/25 transition-all ${!currentAnswer
+                ? "bg-[#C2C7D6] cursor-not-allowed opacity-70"
+                : "bg-[#6757F5] hover:bg-[#5342E8] active:scale-[0.99]"
+                }`}
             >
               <span>Next</span>
               <ArrowRight className="w-3.5 h-3.5" />

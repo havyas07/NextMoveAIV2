@@ -1,5 +1,26 @@
 import { NextResponse } from "next/server";
 
+function extractJsonFromText<T = unknown>(text: string): T | null {
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    const stripped = text.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
+    try {
+      return JSON.parse(stripped) as T;
+    } catch {
+      const objMatch = text.match(/\{[\s\S]*\}/);
+      if (objMatch) {
+        try {
+          return JSON.parse(objMatch[0]) as T;
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+  return null;
+}
+
 export interface AnalyzeWorkRequest {
   activityId: string;
   activityTitle: string;
@@ -20,6 +41,7 @@ export interface AnalyzeWorkRequest {
 
 export async function POST(request: Request) {
   try {
+    const isMockE2E = request.headers.get("x-mock-e2e") === "true";
     const body: AnalyzeWorkRequest = await request.json().catch(() => ({}));
     const {
       activityTitle = "Hands-on Activity",
@@ -65,77 +87,145 @@ export async function POST(request: Request) {
       .filter(Boolean)
       .join("\n\n");
 
-    // 3. Try Gemini API if server key is present in environment
+    // 3. Genuine Gemini API Integration (Non-Mock Mode)
     const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_GENAI_API_KEY;
-    if (apiKey) {
-      try {
-        const promptText = `
-You are an encouraging, student-friendly AI mentor analyzing a student's real completed activity submission.
+
+    if (!isMockE2E) {
+      if (!apiKey) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: "Gemini API key is missing on the server. Please configure GEMINI_API_KEY in .env.local.",
+          },
+          { status: 500 }
+        );
+      }
+
+      const promptText = `
+You are an expert, encouraging, student-friendly AI mentor analyzing a student's real completed activity submission on Next Move AI.
+
 Student Level: ${studentClass} (${academicStage})
 Activity Title: "${activityTitle}"
 ${studentSubmissionText}
 
-Instructions:
-- Do NOT simply repeat the activity instructions.
-- Analyze the student's ACTUAL submitted content, what they made, discovered, or found challenging.
-- Identify real skills demonstrated in their work.
-- Keep the language warm, encouraging, and age-appropriate for ${studentClass}. Avoid grades, marks, or judgmental assessment.
-- Output strictly a valid JSON object matching this schema:
+ANALYSIS INSTRUCTIONS:
+1. Base your analysis STRICTLY on what the student ACTUALLY submitted (their writing, visual details from their uploaded work, discoveries, or difficulties).
+2. Do NOT simply repeat the activity instructions or output generic placeholder text.
+3. Identify 2 to 4 genuine, tangible skills the student practiced through their work.
+4. Keep the language warm, encouraging, specific, and age-appropriate for ${studentClass}. Avoid grades, marks, or judgmental evaluations.
+5. Return STRICTLY a valid JSON object matching this schema:
 {
-  "whatYouLearned": "A clear, simple explanation of what they actually learned through their work.",
+  "whatYouLearned": "A clear, encouraging 1-2 sentence explanation of what they actually learned through their submission.",
   "skillsPracticed": ["Skill 1", "Skill 2", "Skill 3"],
-  "discovery": "Something specific and interesting the student discovered or understood from what they did.",
+  "discovery": "One specific, interesting discovery or insight the student uncovered from what they did.",
   "nextChallenge": "One small, exciting optional next step to build on what they just accomplished."
 }
 `;
 
-        const geminiRes = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${apiKey}`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              contents: [{ parts: [{ text: promptText }] }],
-              generationConfig: {
-                response_mime_type: "application/json",
-                temperature: 0.6,
-              },
-            }),
-            signal: AbortSignal.timeout(7000),
-          }
-        );
+      // Multimodal contents array: Prompt text + optional inline image/pdf data
+      const parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [];
+      parts.push({ text: promptText });
 
-        if (geminiRes.ok) {
-          const geminiData = await geminiRes.json();
-          const rawText = geminiData?.candidates?.[0]?.content?.parts?.[0]?.text;
-          if (rawText) {
-            const parsed = JSON.parse(rawText);
-            if (
-              parsed.whatYouLearned &&
-              Array.isArray(parsed.skillsPracticed) &&
-              parsed.discovery &&
-              parsed.nextChallenge
-            ) {
-              return NextResponse.json({
-                success: true,
-                analysis: {
-                  whatYouLearned: parsed.whatYouLearned,
-                  skillsPracticed: parsed.skillsPracticed,
-                  discovery: parsed.discovery,
-                  nextChallenge: parsed.nextChallenge,
-                  analyzedAt: new Date().toISOString(),
-                },
-                source: "gemini_ai",
-              });
+      if (uploadedFile?.base64Data && uploadedFile?.fileType) {
+        const rawMime = uploadedFile.fileType.toLowerCase();
+        const normalizedMime = rawMime === "image/jpg" ? "image/jpeg" : rawMime;
+        const supportedMultimodalMimes = [
+          "image/png",
+          "image/jpeg",
+          "image/webp",
+          "image/heic",
+          "application/pdf",
+        ];
+
+        if (supportedMultimodalMimes.includes(normalizedMime)) {
+          parts.push({
+            inlineData: {
+              mimeType: normalizedMime,
+              data: uploadedFile.base64Data,
+            },
+          });
+        }
+      }
+
+      let rawText: string | null = null;
+      let lastErrorMessage = "Failed to communicate with Gemini API.";
+
+      try {
+        const { GoogleGenAI } = await import("@google/genai");
+        const ai = new GoogleGenAI({ apiKey });
+
+        const models = ["gemini-3.8-flash", "gemini-3.5-flash", "gemini-2.0-flash"];
+        for (const model of models) {
+          try {
+            const res = await ai.models.generateContent({
+              model,
+              contents: parts,
+              config: {
+                responseMimeType: "application/json",
+                temperature: 0.6,
+                maxOutputTokens: 1000,
+              },
+            });
+            if (res?.text) {
+              rawText = res.text;
+              break;
             }
+          } catch (fetchErr: unknown) {
+            const err = fetchErr as { message?: string };
+            lastErrorMessage = err.message || `Failed to analyze work with ${model}`;
           }
         }
-      } catch (geminiError) {
-        console.warn("Gemini work analysis failed or timed out, using fallback analyzer:", geminiError);
+      } catch (sdkErr: unknown) {
+        const err = sdkErr as { message?: string };
+        lastErrorMessage = err.message || "Failed to initialize Google GenAI SDK.";
       }
+
+      if (rawText) {
+        try {
+          const parsed = extractJsonFromText<{
+            whatYouLearned?: string;
+            skillsPracticed?: string[];
+            discovery?: string;
+            nextChallenge?: string;
+          }>(rawText);
+
+          if (
+            parsed &&
+            parsed.whatYouLearned &&
+            Array.isArray(parsed.skillsPracticed) &&
+            parsed.skillsPracticed.length > 0 &&
+            parsed.discovery &&
+            parsed.nextChallenge
+          ) {
+            return NextResponse.json({
+              success: true,
+              analysis: {
+                whatYouLearned: parsed.whatYouLearned,
+                skillsPracticed: parsed.skillsPracticed.slice(0, 4),
+                discovery: parsed.discovery,
+                nextChallenge: parsed.nextChallenge,
+                analyzedAt: new Date().toISOString(),
+                model: "gemini-3.8-flash",
+              },
+              source: "gemini_ai",
+            });
+          }
+        } catch (parseErr) {
+          console.error("Failed to parse Gemini work analysis JSON:", parseErr);
+        }
+      }
+
+      // Do NOT silently return hardcoded templates and pretend they are AI!
+      return NextResponse.json(
+        {
+          success: false,
+          error: `AI analysis could not be completed: ${lastErrorMessage}. Please verify your GEMINI_API_KEY and try again.`,
+        },
+        { status: 502 }
+      );
     }
 
-    // 4. Intelligent Pedagogical Work Analyzer
+    // 4. E2E Test Semantic Work Analyzer (FOR AUTOMATED TESTS ONLY)
     // Extracts real semantic concepts and skills directly from student's text & file description
     const textCorpus = `${trimmedReflection} ${fileDescription} ${uploadedFile?.fileName || ""}`.toLowerCase();
 

@@ -15,6 +15,7 @@
     "test:screenshots": "playwright test e2e/capture-final-screens.spec.ts e2e/capture-prompt3-screenshots.spec.ts e2e/capture-prompt4-screenshots.spec.ts e2e/capture-prompt5-screenshots.spec.ts e2e/capture-prompt6-screenshots.spec.ts e2e/capture-prompt7-after-screenshots.spec.ts e2e/capture-prompt7-baseline-screenshots.spec.ts e2e/capture-explore-refinement-screenshots.spec.ts"
   },
   "dependencies": {
+    "@google/genai": "^3.6.1",
     "clsx": "^2.1.1",
     "firebase": "^13.4.0",
     "lucide-react": "^1.61.0",
